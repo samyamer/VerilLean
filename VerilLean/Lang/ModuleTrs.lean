@@ -25,7 +25,7 @@ def buildReset (mpkg : ModulePkg) (emptyInputs initialFlops : State) : State :=
 /-
 build MTrs and add a check for missing inputs. If there are missing inputs, turn on partialInputs and run to return outs that can be evaluated
 -/
-def buildMTrs (m : module_decl) (mtrss : MTrss) : trsOk MTrs := do
+def buildMTrs (m : module_decl) (mtrss : MTrss) (keep : List VId := []): trsOk MTrs := do
   let ctx ← moduleCtxVModuleDecl [] m
   let (ins, outs) := VerilLean.Lang.Analysis.getIOIds m
   pure { inputVids := ins,
@@ -34,8 +34,8 @@ def buildMTrs (m : module_decl) (mtrss : MTrss) : trsOk MTrs := do
          func := fun i fl =>
            let missing := ins.any (fun name => (i.get? name).isNone)
            let ctx' := if missing then { ctx with partialInputs := true } else ctx
-           match trsT ctx' mtrss [] m outs i fl with
-           | .ok (o, fl') => (o, fl')
+           match trsNext ctx' mtrss [] m i fl with
+           | .ok (w, fl') => (w.filter (outs ++ keep ++ ["__obs"]), fl')
            | .error _ => (State.empty, fl) }
 
 end VerilLean.Lang.ModuleTrs

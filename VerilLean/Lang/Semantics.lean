@@ -2029,8 +2029,14 @@ def trsVModuleInsMTrs (ctx : ModuleCtx) (mtrss : MTrss) (cpos : HPath)
       let inputState := buildOptionalInputState mtrs.inputVids args
       let flopState := (flops.child? iid).getD State.empty
       let (newWires, newFlops) := mtrs.func inputState flopState
-      let nw' ← trsVModuleOutputs ctx cpos ifw newWires npcs mtrs.outputVids nw
-      pure (nw', State.nested iid newFlops)
+      let extras := newWires.without mtrs.outputVids
+      let nw' ← trsVModuleOutputs ctx cpos ifw newWires npcs mtrs.outputVids nw -- parent keeps child wires. TODO: Check
+      let nw'' := if extras.fields.isEmpty then nw'
+                  else nw'.set [.vid "__obs", .vid iid] extras.toValue
+      pure (nw'', State.nested iid newFlops)
+
+      -- let nw' ← trsVModuleOutputs ctx cpos ifw newWires npcs mtrs.outputVids nw
+      -- pure (nw', State.nested iid newFlops)
 
 def trsVModuleIns (ctx : ModuleCtx) (mtrss : MTrss) (cpos : HPath)
     (ifw : IFW) (flops : Flops) : module_ins → NW → trsOk (NW × Flops)
