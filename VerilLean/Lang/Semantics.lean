@@ -498,12 +498,26 @@ def valSigned (v: Value): Bool :=
  match v with
  | .bits sz => sz.signed
  | _ => false
+
+-- The extra declaration that records x's entry width
+def packedEntryName (vid : VId) : VId := vid ++ "$entry"
+
+-- The name being indexed in x[i]. The width pass wraps x in a cast to its own
+-- width before evaluation, so look through that cast too.
+def packedBase? : expression → Option VId
+  | .ident name => some name
+  | .cast _ (.ident name) => some name
+  | _ => none
+
 -- helper finds declaration shape and handles multi index recursively
 def declShape (ctx: ModuleCtx) (expr: expression): trsOk Value := do
   match expr with
   |.ident name =>
     liftOption (haccessO ctx.consts name <|> ctx.decls.get? name) .undeclared
   |.select te _idx =>
+      if let .ident name := te then
+       if let some entry := ctx.decls.get? (packedEntryName name) then
+         return entry          -- packed array: x[i] is one entry, not one bit
       let shape ← declShape ctx te
       match shape with
       | .bits _ => pure (HMap.bits (SZ.mk' 0 1 false))
@@ -866,6 +880,19 @@ def evalPackedDimsWidth (consts : Consts) : packed_dims → trsOk (Option Nat)
 def evalPackedDims (consts : Consts) (pds : packed_dims) : trsOk (Option Value) := do
   let width ← evalPackedDimsWidth consts pds
   pure (width.map fun w => HMap.bits (SZ.mk' 0 w false))
+/- Evaluate the widht of each entry in a multidimensional declaration-/
+def evalPackedEntryWidth (consts : Consts) : packed_dims → trsOk (Option Nat)
+  | .cons _ pds => evalPackedDimsWidth consts pds
+  | _ => pure none
+
+
+
+-- [(x$entry, one entry's shape)] for a multi-dimensional packed declaration of x, else [].
+def packedEntryDecl (consts : Consts) (pds : packed_dims) (vid : VId) : trsOk (List (VId × Value)) := do
+  match ← evalPackedEntryWidth consts pds with
+  | some w => pure [(packedEntryName vid, HMap.bits (SZ.mk' 0 w false))]
+  | none => pure []
+
 
 -- Get the default value for a data type.
 def declDataType (tdefs : TDefs) (consts : Consts) : data_type → trsOk Value
@@ -1125,6 +1152,13 @@ def evalExpr (ctx : ModuleCtx) (cpos : HPath)
       let tv ← evalExpr ctx cpos ifw nw te
       let sv ← evalExpr ctx cpos ifw nw se
       let ssz ← expectBits sv
+      if let some name := packedBase? te then
+        if let some (.bits entry) := ctx.decls.get? (packedEntryName name) then
+          -- packed array: entry i is bits [i*w + w-1 : i*w]
+          let w := entry.width
+          let lo := SZ.mk' (ssz.norm * w) (ssz.width + w) false
+          let hi := SZ.mk' (ssz.norm * w + w - 1) (ssz.width + w) false
+          return hrange tv hi lo
       pure (hselect tv ssz)
   | .select_const_range se lr rr => do
       let sv ← evalExpr ctx cpos ifw nw se
@@ -1246,6 +1280,8 @@ def lvposfind (ctx : ModuleCtx) (cpos : HPath)
       pure (pp ++ [HElt.vid cvid])
   | .select te se => do
       let pp ← lvposfind ctx cpos ifw nw te
+      if let some name := packedBase? te then
+        if (ctx.decls.get? (packedEntryName name)).isSome then .error .notSupported else pure ()
       let sv ← evalExpr ctx cpos ifw nw se
       let ssz ← expectBits sv
       pure (pp ++ [HElt.ind ssz])
@@ -2168,16 +2204,18 @@ def declsVNetDeclAssigns (consts : Consts) (pd : packed_dims) :
     net_decl_assigns → trsOk (List (VId × Value))
   | .one (.net vid _) => do
       let dv ← declPortType consts (.port (some .wire) pd)
-      pure [(vid, dv)]
+      pure ((vid, dv) :: (← packedEntryDecl consts pd vid))
   | .cons (.net vid _) ndas => do
       let dv ← declPortType consts (.port (some .wire) pd)
       let rest ← declsVNetDeclAssigns consts pd ndas
-      pure ((vid, dv) :: rest)
+      pure ((vid, dv) :: (← packedEntryDecl consts pd vid) ++ rest)
 
 def declsVVarDeclAssign (tdefs : TDefs) (consts : Consts) (dt : data_type) :
     var_decl_assign → trsOk (VId × Value)
   | .var vid vd _ => do
       let basev ← declDataType tdefs consts dt
+      if let .int_vec _ pds := dt then
+          if (← evalPackedEntryWidth consts pds).isSome then .error .notSupported else pure ()
       let dv ← wrapUnpacked consts basev vd
       pure (vid, dv)
 
